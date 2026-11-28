@@ -937,10 +937,11 @@ async def custom_asset(
 
 
 async def run_analysis(source, context):
+    reply_target = source.message if hasattr(source, "message") else source
     market = context.user_data.get("market_key")
 
     if market not in ("forex", "otc", "crypto", "crypto_idx", "altcoin_idx"):
-        await source.message.reply_text(
+        await reply_target.reply_text(
             "Источник котировок для этого рынка пока не подключён.\n"
             "Анализ отменён, чтобы не выдавать ложные сигналы."
         )
@@ -951,12 +952,12 @@ async def run_analysis(source, context):
     expiry = context.user_data.get("expiry")
 
     if not all([asset, timeframe, expiry]):
-        await source.message.reply_text(
+        await reply_target.reply_text(
             "Сначала выбери актив, таймфрейм и экспирацию через /start."
         )
         return
 
-    await source.message.reply_text(
+    await reply_target.reply_text(
         "Получаю котировки и анализирую закрытые свечи..."
     )
 
@@ -1017,19 +1018,19 @@ async def run_analysis(source, context):
             + "Источник: Binance Spot public market data. Только аналитика; результат не гарантирован."
         )
 
-        await source.message.reply_text(message)
+        await reply_target.reply_text(message)
 
     except requests.RequestException:
         logging.exception("Market API error")
 
-        await source.message.reply_text(
+        await reply_target.reply_text(
             "Не удалось получить данные рынка. Попробуй позже."
         )
 
     except (ValueError, KeyError, TypeError):
         logging.exception("Analysis error")
 
-        await source.message.reply_text(
+        await reply_target.reply_text(
             "Анализ отменён: данные устарели, неполные "
             "или имеют неверный формат."
         )
@@ -1037,7 +1038,7 @@ async def run_analysis(source, context):
     except Exception:
         logging.exception("Unexpected error")
 
-        await source.message.reply_text(
+        await reply_target.reply_text(
             "Произошла внутренняя ошибка анализа."
         )
 
