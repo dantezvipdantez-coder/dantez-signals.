@@ -320,9 +320,9 @@ def get_otc_market_data(asset, timeframe):
     if timeframe not in TIMEFRAMES:
         raise ValueError("Неизвестный таймфрейм.")
 
-    symbol = asset.replace("/", "").replace(" ", "").upper() + "_otc"
+    symbol = asset.upper().replace(" OTC", "").replace("/", "").replace(" ", "") + "_otc"
     allowed_symbols = {
-        item.replace("/", "").upper() + "_otc"
+        item.upper().replace(" OTC", "").replace("/", "").replace(" ", "") + "_otc"
         for item in ASSETS["otc"]
     }
     if symbol not in allowed_symbols:
@@ -367,6 +367,9 @@ def get_otc_market_data(asset, timeframe):
     payload = response.json()
     if not isinstance(payload, dict):
         raise ValueError("OTCharts вернул данные неизвестного формата.")
+
+    if payload.get("open") is False:
+        raise ValueError("Этот инструмент Pocket Option сейчас закрыт для торговли.")
 
     candles = payload.get("candles")
     if not isinstance(candles, list):
@@ -720,7 +723,7 @@ async def run_analysis(source, context):
 
     if market not in ("forex", "otc"):
         await source.message.reply_text(
-            "Источник котировок для этого рынка пока не подключён.\\n"
+            "Источник котировок для этого рынка пока не подключён.\n"
             "Анализ отменён, чтобы не выдавать ложные сигналы."
         )
         return
@@ -766,7 +769,7 @@ async def run_analysis(source, context):
             "◆ DANTEZ SIGNALS ◆\n"
             "PREMIUM MARKET ANALYSIS\n\n"
             f"АКТИВ  |  {asset}\n"
-            f"РЫНОК  |  {'POCKET OPTION OTC' if market == 'otc' else 'FOREX'}\\n"
+            f"РЫНОК  |  {'POCKET OPTION OTC' if market == 'otc' else 'FOREX'}\n"
             f"ТАЙМФРЕЙМ  |  {timeframe}\n\n"
             f"СИГНАЛ  |  {direction}\n"
             f"{explanation}\n\n"
