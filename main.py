@@ -891,14 +891,17 @@ async def webapp_data(
 
     await message.reply_text(
         "◆ DANTEZ SIGNALS ◆\n"
-        "НАСТРОЙКИ ИЗ MINI APP ПОЛУЧЕНЫ\n\n"
+        "ПАРАМЕТРЫ ПРИНЯТЫ — ЗАПУСКАЮ АНАЛИЗ\n\n"
         f"Рынок: {MARKETS[market]}\n"
         f"Актив: {asset}\n"
         f"Таймфрейм: {timeframe}\n"
         f"Экспирация: {expiry}\n\n"
-        "Нажми «Провести анализ», чтобы запросить данные.",
-        reply_markup=action_keyboard(),
+        "График Mini App не блокирует анализ. Запрашиваю рыночные данные..."
     )
+
+    # Запускаем анализ сразу после нажатия кнопки в Mini App.
+    # Пользователю больше не нужно нажимать вторую кнопку в чате.
+    await run_analysis(message, context)
 
 
 async def custom_asset(
