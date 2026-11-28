@@ -975,12 +975,20 @@ async def run_analysis(source, context):
         ) = result
 
         candle_text = candle_time.strftime("%H:%M UTC")
+        market_labels = {
+            "forex": "FOREX / BIQUOTE",
+            "otc": "POCKET OPTION OTC / OTCHARTS",
+            "crypto": "CRYPTO / BINANCE SPOT",
+            "crypto_idx": "CRYPTO IDX / CALCULATED BASKET",
+            "altcoin_idx": "ALTCOIN IDX / CALCULATED BASKET",
+        }
+        market_label = market_labels.get(market, market.upper())
 
         message = (
             "◆ DANTEZ SIGNALS ◆\n"
             "PREMIUM MARKET ANALYSIS\n\n"
             f"АКТИВ  |  {asset}\n"
-            f"РЫНОК  |  {market.upper()}\n"
+            f"РЫНОК  |  {market_label}\n"
             f"ТАЙМФРЕЙМ  |  {timeframe}\n\n"
             f"СИГНАЛ  |  {direction}\n"
             f"{explanation}\n\n"
@@ -997,7 +1005,7 @@ async def run_analysis(source, context):
             "как гарантированно подходящая.\n"
             + ("Индекс рассчитан из нормализованной корзины Binance Spot; "
                "BTC.D и OTHERS.D здесь являются относительными прокси, "
-               "а не глобальной рыночной доминацией.\\n"
+               "а не глобальной рыночной доминацией.\n"
                if market in ("crypto_idx", "altcoin_idx") else "")
             + "Источник: Binance Spot public market data. Только аналитика; результат не гарантирован."
         )
