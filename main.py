@@ -995,11 +995,11 @@ async def run_analysis(source, context):
             f"ЭКСПИРАЦИЯ  |  {selected_expiry}\n\n"
             "Экспирация выбрана тобой, а не рассчитана "
             "как гарантированно подходящая.\n"
-            ("Индекс рассчитан из нормализованной корзины Binance Spot; "
-             "BTC.D и OTHERS.D здесь являются относительными прокси, "
-             "а не глобальной рыночной доминацией.\\n"
-             if market in ("crypto_idx", "altcoin_idx") else "")
-            "Источник: Binance Spot public market data. Только аналитика; результат не гарантирован."
+            + ("Индекс рассчитан из нормализованной корзины Binance Spot; "
+               "BTC.D и OTHERS.D здесь являются относительными прокси, "
+               "а не глобальной рыночной доминацией.\\n"
+               if market in ("crypto_idx", "altcoin_idx") else "")
+            + "Источник: Binance Spot public market data. Только аналитика; результат не гарантирован."
         )
 
         await source.message.reply_text(message)
