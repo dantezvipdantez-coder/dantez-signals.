@@ -33,6 +33,17 @@ OTCHARTS_API_KEY = os.getenv("OTCHARTS_API_KEY")
 OTC_CACHE_TTL = 60
 _otc_cache = {}
 _otc_cache_lock = threading.Lock()
+BINANCE_API = "https://data-api.binance.vision/api/v3"
+CRYPTO_CACHE_TTL = 30
+_crypto_cache = {}
+_crypto_cache_lock = threading.Lock()
+INDEX_COMPONENTS = {
+    "TOTAL": ["BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT"],
+    "TOTAL2": ["ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT"],
+    "OTHERS": ["BNBUSDT", "SOLUSDT", "XRPUSDT"],
+    "BTC.D": ["BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT"],
+    "OTHERS.D": ["BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT"],
+}
 
 MARKETS = {
     "forex": "Forex",
@@ -55,6 +66,8 @@ ASSETS = {
         "BTC/USDT", "ETH/USDT", "BNB/USDT",
         "SOL/USDT", "XRP/USDT",
     ],
+    "crypto_idx": ["TOTAL", "TOTAL2", "BTC.D"],
+    "altcoin_idx": ["OTHERS", "OTHERS.D"],
 }
 
 TIMEFRAMES = {
@@ -428,11 +441,209 @@ def get_otc_market_data(asset, timeframe):
     return closes, last_bar
 
 
+def get_binance_candles(symbol, timeframe):
+    """Read public Binance Spot klines; no API key or trading permission is used."""
+    if timeframe not in TIMEFRAMES:
+        raise ValueError("Неизвестный таймфрейм.")
+
+    cache_key = (symbol, timeframe)
+    now = datetime.now(timezone.utc)
+    with _crypto_cache_lock:
+        cached = _crypto_cache.get(cache_key)
+        if cached and (now - cached["saved_at"]).total_seconds() < CRYPTO_CACHE_TTL:
+            return cached["candles"]
+
+    response = requests.get(
+        f"{BINANCE_API}/klines",
+        params={
+            "symbol": symbol,
+            "interval": TIMEFRAMES[timeframe],
+            "limit": 150,
+        },
+        headers={"User-Agent": "DANTEZ-SIGNALS/1.0"},
+        timeout=15,
+    )
+    response.raise_for_status()
+    rows = response.json()
+    if not isinstance(rows, list):
+        raise ValueError("Binance вернул неверный формат свечей.")
+
+    now_ms = int(now.timestamp() * 1000)
+    tf_seconds = {"M1": 60, "M5": 300, "M15": 900}[timeframe]
+    candles = []
+
+    for row in rows:
+        if not isinstance(row, list) or len(row) < 7:
+            continue
+        try:
+            open_ms = int(row[0])
+            close_ms = int(row[6])
+            values = [float(row[i]) for i in (1, 2, 3, 4)]
+            open_price, high, low, close = values
+
+            if close_ms >= now_ms:
+                continue
+            if not all(math.isfinite(value) and value > 0 for value in values):
+                continue
+            if low > min(open_price, close) or high < max(open_price, close) or low > high:
+                continue
+
+            candles.append({
+                "time": open_ms,
+                "close_time": close_ms,
+                "open": open_price,
+                "high": high,
+                "low": low,
+                "close": close,
+            })
+        except (TypeError, ValueError, OverflowError):
+            continue
+
+    candles.sort(key=lambda candle: candle["time"])
+    if len(candles) < 60:
+        raise ValueError(
+            f"Binance вернул недостаточно закрытых свечей для {symbol}."
+        )
+
+    last = candles[-1]
+    age = (now_ms - last["close_time"]) / 1000
+    if age < 0 or age > tf_seconds * 3:
+        raise ValueError(f"Данные Binance для {symbol} устарели.")
+
+    with _crypto_cache_lock:
+        _crypto_cache[cache_key] = {
+            "candles": candles,
+            "saved_at": now,
+        }
+    return candles
+
+
+def get_crypto_market_data(asset, timeframe):
+    symbol = asset.replace("/", "").upper()
+    allowed = {item.replace("/", "") for item in ASSETS["crypto"]}
+    if symbol not in allowed:
+        raise ValueError("Эта криптовалютная пара не разрешена.")
+    candles = get_binance_candles(symbol, timeframe)
+    return (
+        [candle["close"] for candle in candles],
+        {"openTime": datetime.fromtimestamp(candles[-1]["time"] / 1000, tz=timezone.utc)},
+    )
+
+
+def get_crypto_index_data(asset, timeframe):
+    """Build transparent equal-weighted index proxies from Binance Spot candles.
+
+    These are not official TradingView TOTAL/TOTAL2/BTC.D/OTHERS indices.
+    Every constituent is normalized to 100 at the first shared candle.
+    """
+    if asset not in INDEX_COMPONENTS:
+        raise ValueError("Неизвестный расчётный индекс.")
+
+    symbols = INDEX_COMPONENTS[asset]
+    series = {symbol: get_binance_candles(symbol, timeframe) for symbol in symbols}
+
+    common_times = set(candle["time"] for candle in series[symbols[0]])
+    for symbol in symbols[1:]:
+        common_times.intersection_update(
+            candle["time"] for candle in series[symbol]
+        )
+    times = sorted(common_times)
+
+    if len(times) < 60:
+        raise ValueError("Недостаточно синхронных свечей для расчётного индекса.")
+
+    by_symbol = {
+        symbol: {candle["time"]: candle for candle in series[symbol]}
+        for symbol in symbols
+    }
+    first_time = times[0]
+    baselines = {
+        symbol: by_symbol[symbol][first_time]["close"]
+        for symbol in symbols
+    }
+
+    def normalized(symbol, timestamp):
+        candle = by_symbol[symbol][timestamp]
+        base = baselines[symbol]
+        return {
+            key: candle[key] / base * 100
+            for key in ("open", "high", "low", "close")
+        }
+
+    btc_symbol = "BTCUSDT"
+    alt_symbols = [symbol for symbol in symbols if symbol != btc_symbol]
+    result = []
+
+    for timestamp in times:
+        parts = {
+            symbol: normalized(symbol, timestamp)
+            for symbol in symbols
+        }
+
+        if asset in ("BTC.D", "OTHERS.D"):
+            btc = parts[btc_symbol]
+            alt = {
+                key: sum(parts[symbol][key] for symbol in alt_symbols)
+                for key in ("open", "high", "low", "close")
+            }
+
+            if asset == "BTC.D":
+                open_value = btc["open"] / (btc["open"] + alt["open"]) * 100
+                close_value = btc["close"] / (btc["close"] + alt["close"]) * 100
+                high_value = btc["high"] / (btc["high"] + alt["low"]) * 100
+                low_value = btc["low"] / (btc["low"] + alt["high"]) * 100
+            else:
+                open_value = alt["open"] / (btc["open"] + alt["open"]) * 100
+                close_value = alt["close"] / (btc["close"] + alt["close"]) * 100
+                high_value = alt["high"] / (btc["low"] + alt["high"]) * 100
+                low_value = alt["low"] / (btc["high"] + alt["low"]) * 100
+        else:
+            selected = [parts[symbol] for symbol in symbols]
+            count = len(selected)
+            open_value = sum(item["open"] for item in selected) / count
+            close_value = sum(item["close"] for item in selected) / count
+            high_value = sum(item["high"] for item in selected) / count
+            low_value = sum(item["low"] for item in selected) / count
+
+        values = (open_value, high_value, low_value, close_value)
+        if not all(math.isfinite(value) and value > 0 for value in values):
+            continue
+        if low_value > min(open_value, close_value) or high_value < max(open_value, close_value):
+            continue
+
+        result.append({
+            "time": timestamp,
+            "open": open_value,
+            "high": high_value,
+            "low": low_value,
+            "close": close_value,
+        })
+
+    if len(result) < 60:
+        raise ValueError("Не удалось построить достаточно расчётных свечей индекса.")
+
+    tf_seconds = {"M1": 60, "M5": 300, "M15": 900}[timeframe]
+    last = result[-1]
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    age = (now_ms - (last["time"] + tf_seconds * 1000)) / 1000
+    if age < 0 or age > tf_seconds * 3:
+        raise ValueError("Последние свечи расчётного индекса устарели.")
+
+    return (
+        [candle["close"] for candle in result],
+        {"openTime": datetime.fromtimestamp(last["time"] / 1000, tz=timezone.utc)},
+    )
+
+
 def analyze_market(asset, timeframe, expiry, market="forex"):
     if market == "otc":
         closes, last_bar = get_otc_market_data(asset, timeframe)
     elif market == "forex":
         closes, last_bar = get_market_data(asset, timeframe)
+    elif market == "crypto":
+        closes, last_bar = get_crypto_market_data(asset, timeframe)
+    elif market in ("crypto_idx", "altcoin_idx"):
+        closes, last_bar = get_crypto_index_data(asset, timeframe)
     else:
         raise ValueError("Источник данных для выбранного рынка не подключён.")
 
@@ -721,7 +932,7 @@ async def custom_asset(
 async def run_analysis(source, context):
     market = context.user_data.get("market_key")
 
-    if market not in ("forex", "otc"):
+    if market not in ("forex", "otc", "crypto", "crypto_idx", "altcoin_idx"):
         await source.message.reply_text(
             "Источник котировок для этого рынка пока не подключён.\n"
             "Анализ отменён, чтобы не выдавать ложные сигналы."
@@ -769,7 +980,7 @@ async def run_analysis(source, context):
             "◆ DANTEZ SIGNALS ◆\n"
             "PREMIUM MARKET ANALYSIS\n\n"
             f"АКТИВ  |  {asset}\n"
-            f"РЫНОК  |  {'POCKET OPTION OTC' if market == 'otc' else 'FOREX'}\n"
+            f"РЫНОК  |  {market.upper()}\n"
             f"ТАЙМФРЕЙМ  |  {timeframe}\n\n"
             f"СИГНАЛ  |  {direction}\n"
             f"{explanation}\n\n"
@@ -784,7 +995,11 @@ async def run_analysis(source, context):
             f"ЭКСПИРАЦИЯ  |  {selected_expiry}\n\n"
             "Экспирация выбрана тобой, а не рассчитана "
             "как гарантированно подходящая.\n"
-            "Результат анализа не гарантирует исход сделки."
+            ("Индекс рассчитан из нормализованной корзины Binance Spot; "
+             "BTC.D и OTHERS.D здесь являются относительными прокси, "
+             "а не глобальной рыночной доминацией.\\n"
+             if market in ("crypto_idx", "altcoin_idx") else "")
+            "Источник: Binance Spot public market data. Только аналитика; результат не гарантирован."
         )
 
         await source.message.reply_text(message)
