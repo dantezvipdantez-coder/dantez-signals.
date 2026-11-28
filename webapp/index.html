@@ -26,22 +26,28 @@
 <button class="choice" data-market="otc">OTC<small>Внебиржевой рынок</small></button>
 <button class="choice" data-market="crypto">CRYPTO<small>Цифровые активы</small></button>
 <button class="choice" data-market="crypto_idx">CRYPTO IDX<small>Индексы крипторынка</small></button>
+<button class="choice" data-market="altcoin_idx">ALTCOIN IDX<small>Индексы альткоинов</small></button>
 </div></section>
 <section class="section"><div class="section-head"><b>02 / ИНСТРУМЕНТ</b><span class="hint">ASSET</span></div>
 <div class="field"><label>ТОРГОВАЯ ПАРА</label><select id="asset"><option>EUR/USD</option><option>GBP/USD</option><option>USD/JPY</option><option>AUD/USD</option><option>USD/CAD</option><option>EUR/JPY</option></select></div></section>
 <section class="section"><div class="section-head"><b>03 / ПАРАМЕТРЫ</b><span class="hint">SETTINGS</span></div>
 <div class="selects"><div class="field"><label>ТАЙМФРЕЙМ</label><select id="timeframe"><option>M1</option><option>M5</option><option>M15</option></select></div><div class="field"><label>ЭКСПИРАЦИЯ</label><select id="expiry"><option>1 минута</option><option>2 минуты</option><option>3 минуты</option><option>5 минут</option></select></div></div></section>
 <section class="section"><div class="section-head"><b>04 / ГРАФИК</b><span class="hint">MARKET VIEW</span></div><div class="chart"><div class="chart-label">LIVE CHART — ПОДКЛЮЧЕНИЕ ОЖИДАЕТСЯ</div><svg viewBox="0 0 420 130" preserveAspectRatio="none" aria-hidden="true"><g stroke="#252a3e" stroke-width="1"><path d="M0 30H420M0 65H420M0 100H420"/><path d="M70 0V130M140 0V130M210 0V130M280 0V130M350 0V130"/></g><path d="M0 100 C25 95 30 80 55 88 S85 70 105 78 S130 45 155 58 S185 82 205 68 S235 45 255 54 S285 30 305 42 S335 65 355 47 S390 32 420 20" fill="none" stroke="#9875ff" stroke-width="2.5"/><path d="M0 100 C25 95 30 80 55 88 S85 70 105 78 S130 45 155 58 S185 82 205 68 S235 45 255 54 S285 30 305 42 S335 65 355 47 S390 32 420 20 L420 130 L0 130Z" fill="#9875ff" opacity=".08"/></svg></div></section>
-<button class="analyze" id="analyze">ЗАПРОСИТЬ АНАЛИЗ</button><p class="notice">График и котировки появятся после подключения серверного API. Интерфейс не генерирует фиктивные рыночные данные.</p>
+<button class="analyze" id="analyze">ЗАПРОСИТЬ АНАЛИЗ</button><p class="notice">Кнопка отправит выбранные параметры в Telegram-бот. Реальные котировки доступны только для поддерживаемых рынков; неподключённые рынки не генерируют сигналы.</p>
 <div class="foot">DANTEZ SIGNALS · PREMIUM TERMINAL</div>
 </div>
 <script>
 (function(){
  const tg=window.Telegram&&window.Telegram.WebApp;if(tg){tg.ready();tg.expand();try{tg.setHeaderColor('#090a12');tg.setBackgroundColor('#090a12')}catch(e){}}
- const lists={forex:['EUR/USD','GBP/USD','USD/JPY','AUD/USD','USD/CAD','EUR/JPY'],otc:['EUR/USD OTC','GBP/USD OTC','USD/JPY OTC','AUD/USD OTC','EUR/JPY OTC'],crypto:['BTC/USDT','ETH/USDT','BNB/USDT','SOL/USDT','XRP/USDT'],crypto_idx:['BTC/USDT','ETH/USDT']};
+ const lists={forex:['EUR/USD','GBP/USD','USD/JPY','AUD/USD','USD/CAD','EUR/JPY'],otc:['EUR/USD OTC','GBP/USD OTC','USD/JPY OTC','AUD/USD OTC','EUR/JPY OTC'],crypto:['BTC/USDT','ETH/USDT','BNB/USDT','SOL/USDT','XRP/USDT'],crypto_idx:['TOTAL','TOTAL2','BTC.D'],altcoin_idx:['OTHERS','OTHERS.D']};
  let market='forex';const asset=document.getElementById('asset');
  document.querySelectorAll('[data-market]').forEach(btn=>btn.addEventListener('click',()=>{market=btn.dataset.market;document.querySelectorAll('[data-market]').forEach(x=>x.classList.toggle('active',x===btn));asset.innerHTML='';(lists[market]||['Выбери актив']).forEach(a=>{const o=document.createElement('option');o.textContent=a;asset.appendChild(o)});}));
- document.getElementById('analyze').addEventListener('click',()=>{const message='Mini App: '+market+' / '+asset.value+' / '+document.getElementById('timeframe').value+' / '+document.getElementById('expiry').value;if(tg&&tg.showAlert)tg.showAlert('Интерфейс создан. Серверный анализатор ещё подключается.');else alert('Интерфейс создан. Серверный анализатор ещё подключается.');});
+ document.getElementById('analyze').addEventListener('click',()=>{
+   const payload={version:1,market:market,asset:asset.value,timeframe:document.getElementById('timeframe').value,expiry:document.getElementById('expiry').value};
+   if(tg&&tg.sendData){tg.sendData(JSON.stringify(payload));}
+   else if(tg&&tg.showAlert){tg.showAlert('Открой Mini App через кнопку в Telegram-боте, чтобы отправить настройки.');}
+   else {alert('Открой Mini App через кнопку в Telegram-боте, чтобы отправить настройки.');}
+ });
 })();
 </script>
 </body></html>
