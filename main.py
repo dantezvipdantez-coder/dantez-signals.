@@ -5,6 +5,7 @@ import math
 import logging
 import asyncio
 import json
+import threading
 from datetime import datetime, timezone, timedelta
 
 import requests
@@ -27,6 +28,11 @@ logging.basicConfig(
 TOKEN = os.getenv("BOT_TOKEN")
 WEBAPP_URL = os.getenv("WEBAPP_URL")
 API = "https://biquote.io/api"
+OTCHARTS_API = "https://otcharts.com/v1"
+OTCHARTS_API_KEY = os.getenv("OTCHARTS_API_KEY")
+OTC_CACHE_TTL = 60
+_otc_cache = {}
+_otc_cache_lock = threading.Lock()
 
 MARKETS = {
     "forex": "Forex",
@@ -305,11 +311,127 @@ def get_market_data(asset, timeframe):
     return closes, last_bar
 
 
-def analyze_market(asset, timeframe, expiry):
-    closes, last_bar = get_market_data(
-        asset,
-        timeframe,
+def get_otc_market_data(asset, timeframe):
+    """Fetch Pocket Option OTC candles from OTCharts (read-only)."""
+    if not OTCHARTS_API_KEY:
+        raise ValueError(
+            "OTC источник не настроен: добавь OTCHARTS_API_KEY в переменные хостинга."
+        )
+    if timeframe not in TIMEFRAMES:
+        raise ValueError("Неизвестный таймфрейм.")
+
+    symbol = asset.replace("/", "").replace(" ", "").upper() + "_otc"
+    allowed_symbols = {
+        item.replace("/", "").upper() + "_otc"
+        for item in ASSETS["otc"]
+    }
+    if symbol not in allowed_symbols:
+        raise ValueError("Этот OTC-инструмент не разрешён в настройках бота.")
+
+    tf_seconds = {"M1": 60, "M5": 300, "M15": 900}[timeframe]
+    cache_key = (symbol, tf_seconds)
+    now = datetime.now(timezone.utc)
+
+    with _otc_cache_lock:
+        cached = _otc_cache.get(cache_key)
+        if cached and (now - cached["saved_at"]).total_seconds() < OTC_CACHE_TTL:
+            return cached["closes"], cached["last_bar"]
+
+    headers = {
+        "Authorization": f"Bearer {OTCHARTS_API_KEY}",
+        "User-Agent": "DANTEZ-SIGNALS/1.0",
+        "Accept": "application/json",
+    }
+    response = requests.get(
+        f"{OTCHARTS_API}/candles",
+        params={
+            "venue": "otc",
+            "symbol": symbol,
+            "tf": tf_seconds,
+            "limit": 120,
+        },
+        headers=headers,
+        timeout=15,
     )
+
+    if response.status_code in (401, 402, 403, 429):
+        messages = {
+            401: "OTCharts отклонил ключ. Проверь OTCHARTS_API_KEY.",
+            402: "OTCharts не разрешил запрос для текущего тарифа.",
+            403: "Тариф OTCharts не открывает Pocket Option OTC или этот инструмент.",
+            429: "Лимит запросов OTCharts исчерпан. Повтори позже.",
+        }
+        raise ValueError(messages[response.status_code])
+
+    response.raise_for_status()
+    payload = response.json()
+    if not isinstance(payload, dict):
+        raise ValueError("OTCharts вернул данные неизвестного формата.")
+
+    candles = payload.get("candles")
+    if not isinstance(candles, list):
+        raise ValueError("В ответе OTCharts отсутствует список свечей.")
+
+    gaps = payload.get("gaps") or {}
+    if isinstance(gaps, dict) and int(gaps.get("missingBars") or 0) > 0:
+        raise ValueError("В OTC-истории обнаружены пропуски свечей. Анализ отменён.")
+
+    completed = []
+    for candle in candles:
+        if not isinstance(candle, dict):
+            continue
+        try:
+            timestamp = int(candle["time"])
+            # Pocket Option timestamps in OTCharts are UTC+2.
+            open_time = datetime.fromtimestamp(timestamp - 7200, tz=timezone.utc)
+            open_price = float(candle["open"])
+            high = float(candle["high"])
+            low = float(candle["low"])
+            close = float(candle["close"])
+            values = (open_price, high, low, close)
+
+            if not all(math.isfinite(value) and value > 0 for value in values):
+                continue
+            if low > min(open_price, close) or high < max(open_price, close) or low > high:
+                continue
+            # Exclude a candle that has not closed yet.
+            if open_time + timedelta(seconds=tf_seconds) > now:
+                continue
+
+            completed.append({"close": close, "openTime": open_time})
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            continue
+
+    completed.sort(key=lambda item: item["openTime"])
+    if len(completed) < 60:
+        raise ValueError(
+            "OTCharts вернул меньше 60 закрытых свечей. Для анализа данных недостаточно."
+        )
+
+    last_bar = completed[-1]
+    candle_close_time = last_bar["openTime"] + timedelta(seconds=tf_seconds)
+    age = (now - candle_close_time).total_seconds()
+    if age < 0 or age > tf_seconds * 3:
+        raise ValueError("Последние OTC-свечи устарели. Анализ отменён.")
+
+    closes = [item["close"] for item in completed]
+    with _otc_cache_lock:
+        _otc_cache[cache_key] = {
+            "closes": closes,
+            "last_bar": last_bar,
+            "saved_at": now,
+        }
+
+    return closes, last_bar
+
+
+def analyze_market(asset, timeframe, expiry, market="forex"):
+    if market == "otc":
+        closes, last_bar = get_otc_market_data(asset, timeframe)
+    elif market == "forex":
+        closes, last_bar = get_market_data(asset, timeframe)
+    else:
+        raise ValueError("Источник данных для выбранного рынка не подключён.")
 
     ema9 = ema_series(closes, 9)
     ema21 = ema_series(closes, 21)
@@ -596,9 +718,9 @@ async def custom_asset(
 async def run_analysis(source, context):
     market = context.user_data.get("market_key")
 
-    if market != "forex":
+    if market not in ("forex", "otc"):
         await source.message.reply_text(
-            "Источник котировок для этого рынка пока не подключён.\n"
+            "Источник котировок для этого рынка пока не подключён.\\n"
             "Анализ отменён, чтобы не выдавать ложные сигналы."
         )
         return
@@ -623,6 +745,7 @@ async def run_analysis(source, context):
             asset,
             timeframe,
             expiry,
+            market,
         )
 
         (
@@ -643,7 +766,7 @@ async def run_analysis(source, context):
             "◆ DANTEZ SIGNALS ◆\n"
             "PREMIUM MARKET ANALYSIS\n\n"
             f"АКТИВ  |  {asset}\n"
-            "РЫНОК  |  FOREX\n"
+            f"РЫНОК  |  {'POCKET OPTION OTC' if market == 'otc' else 'FOREX'}\\n"
             f"ТАЙМФРЕЙМ  |  {timeframe}\n\n"
             f"СИГНАЛ  |  {direction}\n"
             f"{explanation}\n\n"
