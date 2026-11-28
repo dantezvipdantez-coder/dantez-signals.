@@ -4,6 +4,7 @@ import re
 import math
 import logging
 import asyncio
+import json
 from datetime import datetime, timezone, timedelta
 
 import requests
@@ -502,6 +503,68 @@ async def menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.message.reply_text(str(error))
 
 
+async def webapp_data(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+):
+    """Receive validated selections sent by the Telegram Mini App."""
+    message = update.effective_message
+    user_data = message.web_app_data
+
+    try:
+        payload = json.loads(user_data.data)
+    except (TypeError, json.JSONDecodeError):
+        await message.reply_text("Не удалось прочитать настройки Mini App. Открой /start и попробуй снова.")
+        return
+
+    if not isinstance(payload, dict) or payload.get("version") != 1:
+        await message.reply_text("Неверный формат настроек Mini App.")
+        return
+
+    market = payload.get("market")
+    asset = payload.get("asset")
+    timeframe = payload.get("timeframe")
+    expiry = payload.get("expiry")
+
+    allowed_assets = {
+        "forex": ASSETS["forex"],
+        "otc": ASSETS["otc"],
+        "crypto": ASSETS["crypto"],
+        "crypto_idx": ["TOTAL", "TOTAL2", "BTC.D"],
+        "altcoin_idx": ["OTHERS", "OTHERS.D"],
+    }
+
+    if market not in MARKETS:
+        await message.reply_text("Неизвестный рынок. Открой /start и выбери рынок заново.")
+        return
+    if not isinstance(asset, str) or asset not in allowed_assets.get(market, []):
+        await message.reply_text("Этот актив не входит в список доступных инструментов.")
+        return
+    if timeframe not in TIMEFRAMES or expiry not in EXPIRIES:
+        await message.reply_text("Неверный таймфрейм или экспирация.")
+        return
+
+    context.user_data.clear()
+    context.user_data.update({
+        "market_key": market,
+        "market": MARKETS[market],
+        "asset": asset,
+        "timeframe": timeframe,
+        "expiry": expiry,
+    })
+
+    await message.reply_text(
+        "◆ DANTEZ SIGNALS ◆\n"
+        "НАСТРОЙКИ ИЗ MINI APP ПОЛУЧЕНЫ\n\n"
+        f"Рынок: {MARKETS[market]}\n"
+        f"Актив: {asset}\n"
+        f"Таймфрейм: {timeframe}\n"
+        f"Экспирация: {expiry}\n\n"
+        "Нажми «Провести анализ», чтобы запросить данные.",
+        reply_markup=action_keyboard(),
+    )
+
+
 async def custom_asset(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -668,6 +731,7 @@ def main():
     app.add_handler(CommandHandler("analyze", analyze_command))
 
     app.add_handler(CallbackQueryHandler(menu))
+    app.add_handler(MessageHandler(filters.StatusUpdate.WEB_APP_DATA, webapp_data))
 
     app.add_handler(
         MessageHandler(
