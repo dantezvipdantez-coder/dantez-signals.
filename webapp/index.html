@@ -25,15 +25,15 @@
 <button class="choice active" data-market="forex">FOREX<small>Валютные пары</small></button>
 <button class="choice" data-market="otc">OTC<small>Внебиржевой рынок</small></button>
 <button class="choice" data-market="crypto">CRYPTO<small>Цифровые активы</small></button>
-<button class="choice" data-market="crypto_idx">CRYPTO IDX<small>Индексы крипторынка</small></button>
-<button class="choice" data-market="altcoin_idx">ALTCOIN IDX<small>Индексы альткоинов</small></button>
+<button class="choice" data-market="crypto_idx">CRYPTO IDX<small>Расчётные корзины рынка</small></button>
+<button class="choice" data-market="altcoin_idx">ALTCOIN IDX<small>Расчётная корзина альткоинов</small></button>
 </div></section>
 <section class="section"><div class="section-head"><b>02 / ИНСТРУМЕНТ</b><span class="hint">ASSET</span></div>
 <div class="field"><label>ТОРГОВАЯ ПАРА</label><select id="asset"><option>EUR/USD</option><option>GBP/USD</option><option>USD/JPY</option><option>AUD/USD</option><option>USD/CAD</option><option>EUR/JPY</option></select></div></section>
 <section class="section"><div class="section-head"><b>03 / ПАРАМЕТРЫ</b><span class="hint">SETTINGS</span></div>
 <div class="selects"><div class="field"><label>ТАЙМФРЕЙМ</label><select id="timeframe"><option>M1</option><option>M5</option><option>M15</option></select></div><div class="field"><label>ЭКСПИРАЦИЯ</label><select id="expiry"><option>1 минута</option><option>2 минуты</option><option>3 минуты</option><option>5 минут</option></select></div></div></section>
 <section class="section"><div class="section-head"><b>04 / ГРАФИК</b><span class="hint">MARKET VIEW</span></div><div class="chart"><div class="chart-label">LIVE CHART — ПОДКЛЮЧЕНИЕ ОЖИДАЕТСЯ</div><svg viewBox="0 0 420 130" preserveAspectRatio="none" aria-hidden="true"><g stroke="#252a3e" stroke-width="1"><path d="M0 30H420M0 65H420M0 100H420"/><path d="M70 0V130M140 0V130M210 0V130M280 0V130M350 0V130"/></g><path d="M0 100 C25 95 30 80 55 88 S85 70 105 78 S130 45 155 58 S185 82 205 68 S235 45 255 54 S285 30 305 42 S335 65 355 47 S390 32 420 20" fill="none" stroke="#9875ff" stroke-width="2.5"/><path d="M0 100 C25 95 30 80 55 88 S85 70 105 78 S130 45 155 58 S185 82 205 68 S235 45 255 54 S285 30 305 42 S335 65 355 47 S390 32 420 20 L420 130 L0 130Z" fill="#9875ff" opacity=".08"/></svg></div></section>
-<button class="analyze" id="analyze">ЗАПРОСИТЬ АНАЛИЗ</button><p class="notice">Кнопка отправит выбранные параметры в Telegram-бот. Реальные котировки доступны только для поддерживаемых рынков; неподключённые рынки не генерируют сигналы.</p>
+<button class="analyze" id="analyze">ЗАПРОСИТЬ АНАЛИЗ</button><p class="notice">Кнопка отправит выбранные параметры в Telegram-бот. Крипто-индексы DANTEZ — расчётные прокси из нормализованной корзины Binance Spot, а не официальные глобальные индексы или рыночная доминация.</p>
 <div class="foot">DANTEZ SIGNALS · PREMIUM TERMINAL</div>
 </div>
 <script>
