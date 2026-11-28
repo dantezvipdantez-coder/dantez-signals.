@@ -116,16 +116,21 @@ def main_menu_keyboard():
         market_buttons[index:index + 2]
         for index in range(0, len(market_buttons), 2)
     ]
-
-    if WEBAPP_URL and WEBAPP_URL.startswith("https://"):
-        buttons.append([
-            InlineKeyboardButton(
-                "Открыть DANTEZ Mini App",
-                web_app=WebAppInfo(url=WEBAPP_URL),
-            )
-        ])
-
     return InlineKeyboardMarkup(buttons)
+
+
+def mini_app_keyboard():
+    if not WEBAPP_URL or not WEBAPP_URL.startswith("https://"):
+        return None
+    return ReplyKeyboardMarkup(
+        [[KeyboardButton(
+            "Открыть DANTEZ Mini App",
+            web_app=WebAppInfo(url=WEBAPP_URL),
+        )]],
+        resize_keyboard=True,
+        is_persistent=True,
+        input_field_placeholder="Открыть торговый терминал",
+    )
 
 
 def action_keyboard():
@@ -737,6 +742,31 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         reply_markup=main_menu_keyboard(),
     )
 
+    app_keyboard = mini_app_keyboard()
+    if app_keyboard:
+        await update.message.reply_text(
+            "Для передачи параметров анализа открой Mini App кнопкой ниже. "
+            "Она использует поддерживаемый Telegram способ отправки данных боту.",
+            reply_markup=app_keyboard,
+        )
+    else:
+        await update.message.reply_text(
+            "Адрес Mini App не настроен. Проверь переменную WEBAPP_URL."
+        )
+
+
+async def app_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    app_keyboard = mini_app_keyboard()
+    if not app_keyboard:
+        await update.message.reply_text(
+            "Адрес Mini App не настроен. Проверь переменную WEBAPP_URL."
+        )
+        return
+    await update.message.reply_text(
+        "Открой DANTEZ Mini App кнопкой ниже:",
+        reply_markup=app_keyboard,
+    )
+
 
 async def menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -1308,6 +1338,7 @@ def main():
     app = Application.builder().token(TOKEN).build()
 
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("app", app_command))
     app.add_handler(CommandHandler("stop", stop))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("analyze", analyze_command))
