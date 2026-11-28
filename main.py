@@ -6,6 +6,10 @@ import logging
 import asyncio
 import json
 import threading
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+import uvicorn
 from datetime import datetime, timezone, timedelta
 
 import requests
@@ -1071,6 +1075,231 @@ async def help_command(
     )
 
 
+
+# ---------------- DANTEZ SIGNALS LIVE CHART API ----------------
+
+CHART_ALLOWED_ORIGINS = [
+    "https://dantezvipdantez-coder.github.io",
+]
+CHART_TIMEFRAME_SECONDS = {"M1": 60, "M5": 300, "M15": 900}
+
+api_app = FastAPI(title="DANTEZ SIGNALS Market Data API", version="1.0.0")
+api_app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CHART_ALLOWED_ORIGINS,
+    allow_methods=["GET"],
+    allow_headers=["*"],
+)
+
+
+def get_chart_forex_candles(asset, timeframe):
+    symbol = asset.replace("/", "").upper()
+    if symbol not in {item.replace("/", "") for item in ASSETS["forex"]}:
+        raise ValueError("Forex-инструмент не разрешён.")
+    interval = TIMEFRAMES[timeframe]
+    headers = {"User-Agent": "DANTEZ-SIGNALS/1.0"}
+    quote_response = requests.get(f"{API}/{symbol}", headers=headers, timeout=12)
+    quote_response.raise_for_status()
+    quote = quote_response.json()
+    if not isinstance(quote, dict) or quote.get("exchange") != "FOREX":
+        raise ValueError("Источник не подтвердил Forex-котировку.")
+    if quote.get("marketState") != "open" or quote.get("stale") is True:
+        raise ValueError("Forex-рынок закрыт или котировка устарела.")
+    age = float(quote.get("quoteAgeSeconds", 999999))
+    if not math.isfinite(age) or age < 0 or age > 180:
+        raise ValueError("Forex-котировка слишком старая.")
+    response = requests.get(
+        f"{API}/{symbol}/ohlc",
+        params={"interval": interval, "limit": 180},
+        headers=headers,
+        timeout=15,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    bars = payload.get("bars", []) if isinstance(payload, dict) else []
+    result = []
+    now = datetime.now(timezone.utc)
+    seconds = CHART_TIMEFRAME_SECONDS[timeframe]
+    for bar in bars:
+        if not isinstance(bar, dict) or bar.get("isOpen") is not False:
+            continue
+        try:
+            stamp = datetime.fromisoformat(bar["openTime"].replace("Z", "+00:00"))
+            values = [float(bar[k]) for k in ("open", "high", "low", "close")]
+            o, h, l, c = values
+            if stamp.tzinfo is None or not all(math.isfinite(v) and v > 0 for v in values):
+                continue
+            if l > min(o, c) or h < max(o, c) or l > h:
+                continue
+            result.append({"time": int(stamp.timestamp()), "open": o, "high": h, "low": l, "close": c})
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+    result.sort(key=lambda x: x["time"])
+    if len(result) < 30:
+        raise ValueError("Недостаточно закрытых Forex-свечей.")
+    age = now.timestamp() - (result[-1]["time"] + seconds)
+    if age < -60 or age > seconds * 3:
+        raise ValueError("Forex-свечи устарели.")
+    return result
+
+
+def get_chart_otc_candles(asset, timeframe):
+    if not OTCHARTS_API_KEY:
+        raise ValueError("OTCharts не настроен: добавь новый OTCHARTS_API_KEY в переменные хостинга.")
+    symbol = asset.upper().replace(" OTC", "").replace("/", "").replace(" ", "") + "_otc"
+    allowed = {x.upper().replace(" OTC", "").replace("/", "").replace(" ", "") + "_otc" for x in ASSETS["otc"]}
+    if symbol not in allowed:
+        raise ValueError("OTC-инструмент не разрешён.")
+    seconds = CHART_TIMEFRAME_SECONDS[timeframe]
+    response = requests.get(
+        f"{OTCHARTS_API}/candles",
+        params={"venue": "otc", "symbol": symbol, "tf": seconds, "limit": 180},
+        headers={"Authorization": f"Bearer {OTCHARTS_API_KEY}", "User-Agent": "DANTEZ-SIGNALS/1.0", "Accept": "application/json"},
+        timeout=15,
+    )
+    if response.status_code in (401, 402, 403, 429):
+        raise ValueError(f"OTCharts отклонил запрос (HTTP {response.status_code}). Проверь ключ, тариф и лимиты.")
+    response.raise_for_status()
+    payload = response.json()
+    if not isinstance(payload, dict) or payload.get("open") is False:
+        raise ValueError("OTC-инструмент закрыт или OTCharts вернул неверный ответ.")
+    gaps = payload.get("gaps") or {}
+    if isinstance(gaps, dict) and int(gaps.get("missingBars") or 0) > 0:
+        raise ValueError("В OTC-истории есть пропуски свечей.")
+    now = datetime.now(timezone.utc)
+    result = []
+    for candle in payload.get("candles", []):
+        if not isinstance(candle, dict):
+            continue
+        try:
+            stamp = int(candle["time"]) - 7200
+            values = [float(candle[k]) for k in ("open", "high", "low", "close")]
+            o, h, l, c = values
+            if not all(math.isfinite(v) and v > 0 for v in values):
+                continue
+            if l > min(o, c) or h < max(o, c) or l > h:
+                continue
+            if stamp + seconds > now.timestamp():
+                continue
+            result.append({"time": stamp, "open": o, "high": h, "low": l, "close": c})
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+    result.sort(key=lambda x: x["time"])
+    if len(result) < 30:
+        raise ValueError("OTCharts вернул недостаточно закрытых OTC-свечей.")
+    age = now.timestamp() - (result[-1]["time"] + seconds)
+    if age < 0 or age > seconds * 3:
+        raise ValueError("Последние OTC-свечи устарели.")
+    return result
+
+
+def get_chart_index_candles(asset, timeframe):
+    if asset not in INDEX_COMPONENTS:
+        raise ValueError("Неизвестный расчётный индекс.")
+    symbols = INDEX_COMPONENTS[asset]
+    series = {symbol: get_binance_candles(symbol, timeframe) for symbol in symbols}
+    common = set(c["time"] for c in series[symbols[0]])
+    for symbol in symbols[1:]:
+        common.intersection_update(c["time"] for c in series[symbol])
+    times = sorted(common)
+    if len(times) < 30:
+        raise ValueError("Недостаточно синхронных свечей для индекса.")
+    maps = {symbol: {c["time"]: c for c in series[symbol]} for symbol in symbols}
+    first = times[0]
+    bases = {symbol: maps[symbol][first]["close"] for symbol in symbols}
+    alt_symbols = [s for s in symbols if s != "BTCUSDT"]
+    output = []
+    for stamp in times:
+        parts = {
+            symbol: {k: maps[symbol][stamp][k] / bases[symbol] * 100 for k in ("open", "high", "low", "close")}
+            for symbol in symbols
+        }
+        if asset in ("BTC.D", "OTHERS.D"):
+            btc = parts["BTCUSDT"]
+            alt = {k: sum(parts[s][k] for s in alt_symbols) for k in ("open", "high", "low", "close")}
+            if asset == "BTC.D":
+                o = btc["open"] / (btc["open"] + alt["open"]) * 100
+                c = btc["close"] / (btc["close"] + alt["close"]) * 100
+                h = btc["high"] / (btc["high"] + alt["low"]) * 100
+                l = btc["low"] / (btc["low"] + alt["high"]) * 100
+            else:
+                o = alt["open"] / (btc["open"] + alt["open"]) * 100
+                c = alt["close"] / (btc["close"] + alt["close"]) * 100
+                h = alt["high"] / (btc["low"] + alt["high"]) * 100
+                l = alt["low"] / (btc["high"] + alt["low"]) * 100
+        else:
+            selected = [parts[s] for s in symbols]
+            o = sum(x["open"] for x in selected) / len(selected)
+            c = sum(x["close"] for x in selected) / len(selected)
+            h = sum(x["high"] for x in selected) / len(selected)
+            l = sum(x["low"] for x in selected) / len(selected)
+        if all(math.isfinite(v) and v > 0 for v in (o, h, l, c)) and l <= min(o, c) and h >= max(o, c):
+            output.append({"time": stamp // 1000, "open": o, "high": h, "low": l, "close": c})
+    if len(output) < 30:
+        raise ValueError("Не удалось построить свечи расчётного индекса.")
+    return output
+
+
+def load_chart_candles(market, asset, timeframe):
+    if market not in MARKETS or timeframe not in TIMEFRAMES:
+        raise ValueError("Неверный рынок или таймфрейм.")
+    if market == "forex":
+        if asset not in ASSETS["forex"]:
+            raise ValueError("Forex-актив не разрешён.")
+        candles = get_chart_forex_candles(asset, timeframe)
+        source = "BiQuote Forex"
+    elif market == "otc":
+        if asset not in ASSETS["otc"]:
+            raise ValueError("OTC-актив не разрешён.")
+        candles = get_chart_otc_candles(asset, timeframe)
+        source = "OTCharts OTC"
+    elif market == "crypto":
+        symbol = asset.replace("/", "").upper()
+        if asset not in ASSETS["crypto"]:
+            raise ValueError("Криптоактив не разрешён.")
+        candles = [{k: (c["time"] // 1000 if k == "time" else c[k]) for k in ("time", "open", "high", "low", "close")} for c in get_binance_candles(symbol, timeframe)]
+        source = "Binance Spot"
+    else:
+        allowed = ASSETS[market]
+        if asset not in allowed:
+            raise ValueError("Индекс не разрешён.")
+        candles = get_chart_index_candles(asset, timeframe)
+        source = "DANTEZ calculated basket / Binance Spot"
+    return {"market": market, "asset": asset, "timeframe": timeframe, "source": source, "candles": candles[-150:], "updated_at": datetime.now(timezone.utc).isoformat()}
+
+
+@api_app.get("/api/health")
+def chart_health():
+    return {"ok": True, "service": "DANTEZ SIGNALS API", "version": "1.0.0"}
+
+
+@api_app.get("/api/candles")
+def chart_candles(
+    market: str = Query(..., min_length=3, max_length=20),
+    asset: str = Query(..., min_length=3, max_length=20),
+    timeframe: str = Query(..., pattern="^(M1|M5|M15)$"),
+):
+    try:
+        return load_chart_candles(market, asset, timeframe)
+    except requests.RequestException as error:
+        logging.warning("Chart data provider request failed: %s", error)
+        raise HTTPException(status_code=502, detail="Поставщик рыночных данных временно недоступен.")
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error))
+
+
+def start_chart_api():
+    port = int(os.getenv("PORT", "8080"))
+    config = uvicorn.Config(api_app, host="0.0.0.0", port=port, log_level="info")
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, name="dantez-chart-api", daemon=True)
+    thread.start()
+    logging.info("DANTEZ chart API starting on 0.0.0.0:%s", port)
+
+
+# ---------------- END LIVE CHART API ----------------
+
+
 def main():
     if not TOKEN:
         raise RuntimeError("Не задан BOT_TOKEN.")
@@ -1092,7 +1321,8 @@ def main():
         )
     )
 
-    print("DANTEZ SIGNALS запущен")
+    start_chart_api()
+    print("DANTEZ SIGNALS и Live Chart API запущены")
 
     app.run_polling()
 
